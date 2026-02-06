@@ -1,0 +1,10 @@
+fastapi
+uvicorn[standard]
+python-pptx
+python-docx
+openai
+Pillow
+pdf2image
+python-multipart
+aiofiles
+pydantic

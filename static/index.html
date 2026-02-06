@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <title>Fiche Process Automation | Devoteam</title>
+    <!-- Add BPMN Viewer Library -->
+    <script src="https://unpkg.com/bpmn-js@17.0.0/dist/bpmn-viewer.production.min.js"></script>
+    <style>
+        :root { --primary: #E4032E; --bg: #f8f9fa; --border: #ddd; }
+        body { margin: 0; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; display: flex; height: 100vh; overflow: hidden; background: var(--bg); }
+        .panel { padding: 20px; overflow-y: auto; }
+        .left-panel { width: 40%; border-right: 1px solid var(--border); background: #fff; display: flex; flex-direction: column; }
+        .right-panel { width: 60%; background: #eaeaea; display: flex; align-items: center; justify-content: center; position: relative;}
+        
+        h2 { margin-top: 0; color: #333; }
+        .upload-area { border: 2px dashed var(--primary); padding: 30px; text-align: center; cursor: pointer; border-radius: 8px; margin-bottom: 20px; background: #fffafb;}
+        
+        .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 15px; margin-top: 15px; }
+        .card { border: 1px solid var(--border); border-radius: 6px; padding: 15px; cursor: pointer; transition: 0.2s; position: relative; background: #fff; }
+        .card:hover { border-color: var(--primary); }
+        .card.selected { border: 2px solid var(--primary); background: #fdf3f4; }
+        .card img { width: 100%; height: auto; border-radius: 4px; border: 1px solid #eee; margin-bottom: 5px; }
+        .card p { font-size: 13px; margin: 0; text-align: center; color: #333; font-weight: bold; word-break: break-word;}
+        .card .badge { position: absolute; top: 5px; right: 5px; background: rgba(0,0,0,0.6); color: #fff; font-size: 10px; padding: 2px 6px; border-radius: 10px; }
+        
+        #preview-img { max-width: 100%; max-height: 80vh; box-shadow: 0 10px 30px rgba(0,0,0,0.1); border-radius: 8px; display: none; }
+        #canvas { width: 100%; height: 100%; display: none; } /* BPMN Viewer Canvas */
+        #preview-placeholder { color: #888; font-size: 18px; }
+        
+        .bottom-bar { position: fixed; bottom: 0; left: 0; width: 40%; background: #fff; border-top: 1px solid var(--border); padding: 15px 20px; box-sizing: border-box; display: flex; justify-content: space-between; align-items: center; }
+        button { background: var(--primary); color: #fff; border: none; padding: 10px 20px; border-radius: 4px; font-weight: bold; cursor: pointer; transition: 0.2s; }
+        button:disabled { background: #ccc; cursor: not-allowed; }
+        button:hover:not(:disabled) { background: #b00222; }
+        .loader { display: none; font-size: 14px; color: var(--primary); font-weight: bold; margin-bottom: 10px;}
+    </style>
+</head>
+<body>
+
+<div class="left-panel">
+    <h2>Générateur Fiche Process</h2>
+    <div class="upload-area" onclick="document.getElementById('file-input').click()">
+        Cliquez ou glissez un fichier <b>.pptx</b> ou <b>.bpmn</b> ici
+        <input type="file" id="file-input" accept=".pptx,.bpmn,.xml" style="display: none;" onchange="handleUpload(event)">
+    </div>
+    <div class="loader" id="upload-loader">Analyse du fichier en cours... (Patientez svp)</div>
+    <div class="grid" id="slide-grid"></div>
+</div>
+
+<div class="right-panel">
+    <div id="preview-placeholder">Aperçu du diagramme</div>
+    <img id="preview-img" src="" alt="Aperçu">
+    <div id="canvas"></div> <!-- Interactive BPMN container -->
+</div>
+
+<div class="bottom-bar">
+    <span id="selection-count">0 sélectionné(s)</span>
+    <div style="display: flex; gap: 10px; align-items: center;">
+        <span class="loader" id="gen-loader" style="margin:0;">Génération...</span>
+        <button id="gen-btn" disabled onclick="generateDoc()">Générer Fiche Process</button>
+        <a id="download-link" style="display: none; color: var(--primary); font-weight: bold; text-decoration: none;">Télécharger</a>
+    </div>
+</div>
+
+<script>
+    let currentMode = null; // 'pptx' or 'bpmn'
+    let sessionData = {}; // Stores session_id for PPTX, or xml_content for BPMN
+    let selectedItems = new Map(); // Map of index/id -> Item Data
+    let viewer = new BpmnJS({ container: '#canvas' });
+
+    async function handleUpload(event) {
+        const file = event.target.files[0];
+        if (!file) return;
+
+        currentMode = (file.name.endsWith('.bpmn') || file.name.endsWith('.xml')) ? 'bpmn' : 'pptx';
+        document.getElementById('upload-loader').style.display = 'block';
+        document.getElementById('slide-grid').innerHTML = '';
+        selectedItems.clear();
+        updateUI();
+
+        const formData = new FormData();
+        formData.append("file", file);
+
+        try {
+            const endpoint = currentMode === 'bpmn' ? '/api/bpmn/upload' : '/api/slides/upload';
+            const res = await fetch(endpoint, { method: 'POST', body: formData });
+            if (!res.ok) throw new Error("Erreur de téléchargement");
+            
+            const data = await res.json();
+            
+            if (currentMode === 'pptx') {
+                sessionData = { sessionId: data.session_id };
+                renderPptxGrid(data.slides);
+            } else {
+                sessionData = { xmlContent: data.xml_content };
+                renderBpmnGrid(data.processes);
+                loadBpmnViewer(data.xml_content);
+            }
+        } catch (e) {
+            alert(e.message);
+        } finally {
+            document.getElementById('upload-loader').style.display = 'none';
+        }
+    }
+
+    function renderPptxGrid(slides) {
+        document.getElementById('canvas').style.display = 'none';
+        const grid = document.getElementById('slide-grid');
+        slides.forEach(slide => {
+            const card = document.createElement('div');
+            card.className = 'card';
+            card.innerHTML = `<span class="badge">N° ${slide.index + 1}</span><img src="${slide.thumbnail_url}"><p>${slide.title}</p>`;
+            card.onmouseenter = () => updatePptxPreview(slide.index);
+            card.onclick = () => toggleSelection(card, slide.index, slide);
+            grid.appendChild(card);
+        });
+    }
+
+    function renderBpmnGrid(processes) {
+        document.getElementById('preview-img').style.display = 'none';
+        document.getElementById('preview-placeholder').style.display = 'none';
+        document.getElementById('canvas').style.display = 'block';
+
+        const grid = document.getElementById('slide-grid');
+        processes.forEach((proc, i) => {
+            const card = document.createElement('div');
+            card.className = 'card';
+            card.innerHTML = `<p style="padding: 20px 0;">${proc.title}</p><span class="badge">Processus</span>`;
+            card.onclick = () => toggleSelection(card, proc.id, proc);
+            grid.appendChild(card);
+        });
+    }
+
+    async function loadBpmnViewer(xml) {
+        try { await viewer.importXML(xml); viewer.get('canvas').zoom('fit-viewport'); } 
+        catch (err) { console.error('Erreur BPMN Viewer', err); }
+    }
+
+    function updatePptxPreview(index) {
+        if (currentMode !== 'pptx' || !sessionData.sessionId) return;
+        document.getElementById('preview-placeholder').style.display = 'none';
+        const img = document.getElementById('preview-img');
+        img.src = `/api/slides/preview/${sessionData.sessionId}/${index}`;
+        img.style.display = 'block';
+    }
+
+    function toggleSelection(card, key, itemData) {
+        if (selectedItems.has(key)) {
+            selectedItems.delete(key);
+            card.classList.remove('selected');
+        } else {
+            selectedItems.set(key, itemData);
+            card.classList.add('selected');
+        }
+        updateUI();
+    }
+
+    function updateUI() {
+        const count = selectedItems.size;
+        document.getElementById('selection-count').innerText = `${count} sélectionné(s)`;
+        document.getElementById('gen-btn').disabled = count === 0;
+        document.getElementById('download-link').style.display = 'none';
+    }
+
+    // Helper: Converts BPMN SVG to PNG so we can put it in the Word Doc!
+    async function getBpmnPngBase64() {
+        try {
+            const { svg } = await viewer.saveSVG();
+            return new Promise((resolve) => {
+                const canvas = document.createElement('canvas');
+                const ctx = canvas.getContext('2d');
+                const img = new Image();
+                img.onload = () => {
+                    canvas.width = img.width; canvas.height = img.height;
+                    ctx.fillStyle = "white"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+                    ctx.drawImage(img, 0, 0);
+                    resolve(canvas.toDataURL('image/png'));
+                };
+                img.src = 'data:image/svg+xml;base64,' + btoa(unescape(encodeURIComponent(svg)));
+            });
+        } catch(e) { return null; }
+    }
+
+    async function generateDoc() {
+        if (selectedItems.size === 0) return;
+        document.getElementById('gen-loader').style.display = 'inline-block';
+        document.getElementById('gen-btn').disabled = true;
+        document.getElementById('download-link').style.display = 'none';
+
+        try {
+            let res;
+            if (currentMode === 'pptx') {
+                res = await fetch('/api/generate', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        session_id: sessionData.sessionId,
+                        selected_slides: Array.from(selectedItems.keys())
+                    })
+                });
+            } else {
+                // BPMN Mode: Grab picture of the canvas and send to backend
+                const b64Image = await getBpmnPngBase64();
+                const processesPayload = Array.from(selectedItems.values()).map(p => ({
+                    id: p.id, title: p.title, image_b64: b64Image
+                }));
+
+                res = await fetch('/api/bpmn/generate', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        xml_content: sessionData.xmlContent,
+                        processes: processesPayload
+                    })
+                });
+            }
+
+            if (!res.ok) throw new Error("Erreur lors de la génération");
+            const data = await res.json();
+            const dlLink = document.getElementById('download-link');
+            dlLink.href = data.download_url;
+            dlLink.style.display = 'inline-block';
+            dlLink.innerText = "📥 Télécharger Fiche";
+        } catch (e) {
+            alert(e.message);
+        } finally {
+            document.getElementById('gen-loader').style.display = 'none';
+            document.getElementById('gen-btn').disabled = false;
+        }
+    }
+</script>
+</body>
+</html>
